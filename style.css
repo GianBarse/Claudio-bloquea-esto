@@ -1,0 +1,32 @@
+.tag-lock-hidden {
+    display: none !important;
+}
+
+.tag-lock-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 6px 0;
+}
+
+.tag-lock-row select,
+.tag-lock-row input {
+    flex: 1;
+    min-width: 0;
+}
+
+.tag-lock-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px;
+    margin: 4px 0;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+}
+
+.tag-lock-empty {
+    opacity: 0.6;
+    font-style: italic;
+}
