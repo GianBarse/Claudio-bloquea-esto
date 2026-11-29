@@ -108,22 +108,40 @@ function avatarOf(el) {
     return el.dataset.avatar ?? el.dataset.id ?? null;
 }
 
-function groupIdOf(el) {
-    return el.getAttribute('grid') ?? el.dataset.grid ?? el.dataset.group ?? null;
-}
-
 function groupHasBlocked(group, blocked) {
     return !!group?.members?.some(av => blocked.has(av));
 }
 
-function isBlockedElement(el, blocked) {
-    const gid = groupIdOf(el);
-    if (gid != null && gid !== '') {
-        const group = ctx().groups?.find(g => String(g.id) === String(gid));
-        return groupHasBlocked(group, blocked);
-    }
+function groupBlockedById(gid, blocked) {
+    if (gid == null || gid === '') return false;
+    const group = ctx().groups?.find(g => String(g.id) === String(gid));
+    return groupHasBlocked(group, blocked);
+}
+
+function charBlocked(el, blocked) {
     const av = avatarOf(el);
     return !!av && blocked.has(av);
+}
+
+/**
+ * Decide si un elemento debe ocultarse. Cada tipo de elemento usa SOLO su propia regla:
+ * - cartas y miembros de grupo: por el avatar del personaje
+ * - grupos: si alguno de sus miembros está bloqueado
+ */
+function isBlockedElement(el, blocked) {
+    if (el.querySelector(SEL)) return false; // nunca ocultar contenedores
+    if (el.matches('.character_select, .group_member')) {
+        return charBlocked(el, blocked);
+    }
+    if (el.matches('.group_select')) {
+        return groupBlockedById(el.getAttribute('grid') ?? el.dataset.grid, blocked);
+    }
+    if (el.matches('.recentChat')) {
+        return el.dataset.group
+            ? groupBlockedById(el.dataset.group, blocked)
+            : charBlocked(el, blocked);
+    }
+    return false;
 }
 
 function applyHiding() {
