@@ -69,37 +69,95 @@ function blockedAvatars() {
     return out;
 }
 
+// ---------- Vencimiento ----------
+// Un solo temporizador, apuntado al próximo vencimiento (sin polling).
+
+let expiryTimer = null;
+
+function scheduleExpiry() {
+    clearTimeout(expiryTimer);
+    const ids = Object.keys(getSettings().locks);
+    if (!ids.length) return;
+
+    const next = Math.min(...ids.map(id => getLock(id).until));
+    const delay = Math.min(Math.max(next - Date.now(), 0) + 500, 2 ** 31 - 1); // tope de setTimeout
+    expiryTimer = setTimeout(() => {
+        const expired = cleanExpired();
+        applyHiding();
+        if (expired) renderPanel();
+        scheduleExpiry();
+    }, delay);
+}
+
 // ---------- Ocultar / bloquear ----------
+
+const HIDE = 'tag-lock-hidden';
+// Cartas de la lista, chats recientes, grupos y miembros de grupo
+const SEL = '.character_select, .recentChat, .group_member, .group_select';
 
 function avatarOf(el) {
     const chid = el.getAttribute('chid') ?? el.dataset.chid;
-    const char = chid != null ? ctx().characters[Number(chid)] : null;
-    return char?.avatar ?? el.dataset.avatar ?? null;
+    if (chid != null && chid !== '') {
+        if (!isNaN(Number(chid))) {
+            const char = ctx().characters[Number(chid)];
+            if (char) return char.avatar;
+        } else {
+            return chid; // algunas versiones guardan el avatar directamente
+        }
+    }
+    return el.dataset.avatar ?? el.dataset.id ?? null;
+}
+
+function groupIdOf(el) {
+    return el.getAttribute('grid') ?? el.dataset.grid ?? el.dataset.group ?? null;
+}
+
+function groupHasBlocked(group, blocked) {
+    return !!group?.members?.some(av => blocked.has(av));
+}
+
+function isBlockedElement(el, blocked) {
+    const gid = groupIdOf(el);
+    if (gid != null && gid !== '') {
+        const group = ctx().groups?.find(g => String(g.id) === String(gid));
+        return groupHasBlocked(group, blocked);
+    }
+    const av = avatarOf(el);
+    return !!av && blocked.has(av);
 }
 
 function applyHiding() {
     const blocked = blockedAvatars();
-    document.querySelectorAll('.character_select, .recentChat').forEach(el => {
-        const av = avatarOf(el);
-        el.classList.toggle('tag-lock-hidden', !!av && blocked.has(av));
+    document.querySelectorAll(SEL).forEach(el => {
+        el.classList.toggle(HIDE, isBlockedElement(el, blocked));
     });
 }
 
 function guardCurrentChat() {
-    const { characterId, characters, groupId } = ctx();
-    if (groupId || characterId === undefined || characterId === null) return;
-    const char = characters[characterId];
-    if (char && blockedAvatars().has(char.avatar)) {
-        toastr.warning('Este personaje pertenece a un tag bloqueado.', 'Tag Lock');
+    const { characterId, characters, groupId, groups } = ctx();
+    const blocked = blockedAvatars();
+    if (!blocked.size) return;
+
+    let isBlocked = false;
+    if (groupId) {
+        const group = groups?.find(g => String(g.id) === String(groupId));
+        isBlocked = groupHasBlocked(group, blocked);
+    } else if (characterId !== undefined && characterId !== null) {
+        const char = characters[characterId];
+        isBlocked = !!char && blocked.has(char.avatar);
+    }
+
+    if (isBlocked) {
+        toastr.warning('Este chat incluye un personaje de un tag bloqueado.', 'Tag Lock');
         $('#option_close_chat').trigger('click');
     }
 }
 
+// Intercepta clics sobre elementos bloqueados (por si se cuela alguno)
 document.addEventListener('click', (e) => {
-    const el = e.target.closest?.('.character_select, .recentChat');
+    const el = e.target.closest?.(SEL);
     if (!el) return;
-    const av = avatarOf(el);
-    if (av && blockedAvatars().has(av)) {
+    if (isBlockedElement(el, blockedAvatars())) {
         e.preventDefault();
         e.stopImmediatePropagation();
         toastr.warning('Este personaje está bloqueado por tag.', 'Tag Lock');
@@ -220,6 +278,7 @@ function setupPanel() {
             hash: hashPin(pin, salt),
         };
         save();
+        scheduleExpiry();
         renderPanel();
         applyHiding();
         guardCurrentChat();
@@ -241,6 +300,7 @@ function setupPanel() {
         }
         delete getSettings().locks[id];
         save();
+        scheduleExpiry();
         renderPanel();
         applyHiding();
         toastr.success('Tag desbloqueado.', 'Tag Lock');
@@ -258,21 +318,28 @@ jQuery(() => {
     applyHiding();
 
     const { eventSource, event_types } = ctx();
-    eventSource.on(event_types.CHAT_CHANGED, () => {
+    const refresh = () => {
         applyHiding();
         guardCurrentChat();
-    });
+    };
+    [event_types.CHAT_CHANGED, event_types.CHARACTER_PAGE_LOADED, event_types.GROUP_UPDATED]
+        .filter(Boolean)
+        .forEach(ev => eventSource.on(ev, refresh));
 
-    let timer = null;
-    new MutationObserver(() => {
-        clearTimeout(timer);
-        timer = setTimeout(applyHiding, 50);
+    // Oculta al instante cualquier elemento nuevo (sin esperar, para que no parpadee)
+    new MutationObserver((mutations) => {
+        let blocked = null;
+        for (const m of mutations) {
+            for (const node of m.addedNodes) {
+                if (node.nodeType !== 1) continue;
+                const els = node.matches(SEL) ? [node] : [];
+                els.push(...node.querySelectorAll(SEL));
+                if (!els.length) continue;
+                blocked ??= blockedAvatars();
+                els.forEach(el => el.classList.toggle(HIDE, isBlockedElement(el, blocked)));
+            }
+        }
     }).observe(document.body, { childList: true, subtree: true });
 
-    setInterval(() => {
-        if (cleanExpired()) {
-            applyHiding();
-            renderPanel();
-        }
-    }, 30000);
+    scheduleExpiry();
 });
