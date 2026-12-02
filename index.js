@@ -58,13 +58,23 @@ function cleanExpired() {
     return changed;
 }
 
+function avatarsWithTag(tagId) {
+    return Object.entries(tag_map)
+        .filter(([, ids]) => ids.includes(tagId))
+        .map(([avatar]) => avatar);
+}
+
+/**
+ * Personajes bloqueados = los que tienen hoy un tag bloqueado
+ * + los que lo tenían al momento de bloquear (así, sacarle el tag a una carta no la desbloquea).
+ */
 function blockedAvatars() {
     cleanExpired();
-    const locked = new Set(Object.keys(getSettings().locks));
+    const locks = getSettings().locks;
     const out = new Set();
-    if (!locked.size) return out;
-    for (const [avatar, ids] of Object.entries(tag_map)) {
-        if (ids.some(id => locked.has(id))) out.add(avatar);
+    for (const id of Object.keys(locks)) {
+        getLock(id).avatars?.forEach(av => out.add(av));
+        avatarsWithTag(id).forEach(av => out.add(av));
     }
     return out;
 }
@@ -182,6 +192,16 @@ document.addEventListener('click', (e) => {
     }
 }, true);
 
+// Evita el menú de mantener presionado (Duplicate, Tag, etc.) y otros gestos sobre elementos bloqueados
+['contextmenu', 'pointerdown', 'mousedown', 'mouseup', 'touchstart', 'touchend'].forEach(type => {
+    document.addEventListener(type, (e) => {
+        const el = e.target.closest?.(SEL);
+        if (!el || !isBlockedElement(el, blockedAvatars())) return;
+        e.stopImmediatePropagation();
+        if (type === 'contextmenu') e.preventDefault();
+    }, true);
+});
+
 // ---------- Panel de ajustes ----------
 
 function esc(text) {
@@ -294,6 +314,7 @@ function setupPanel() {
             until: Date.now() + amount * unit,
             salt,
             hash: hashPin(pin, salt),
+            avatars: avatarsWithTag(tagId),
         };
         save();
         scheduleExpiry();
@@ -358,6 +379,29 @@ jQuery(() => {
             }
         }
     }).observe(document.body, { childList: true, subtree: true });
+
+    if (event_types.CHARACTER_DUPLICATED) {
+        eventSource.on(event_types.CHARACTER_DUPLICATED, (data) => {
+            const { oldAvatar, newAvatar } = data ?? {};
+            if (!oldAvatar || !newAvatar) return;
+            const locks = getSettings().locks;
+            let changed = false;
+            for (const id of Object.keys(locks)) {
+                const lock = locks[id];
+                if (typeof lock !== 'object') continue;
+                const had = lock.avatars?.includes(oldAvatar) || tag_map[oldAvatar]?.includes(id);
+                if (had) {
+                    lock.avatars ??= [];
+                    if (!lock.avatars.includes(newAvatar)) lock.avatars.push(newAvatar);
+                    changed = true;
+                }
+            }
+            if (changed) {
+                save();
+                applyHiding();
+            }
+        });
+    }
 
     scheduleExpiry();
 });
