@@ -102,6 +102,18 @@ function scheduleExpiry() {
 // ---------- Ocultar / bloquear ----------
 
 const HIDE = 'tag-lock-hidden';
+
+/** Oculta/muestra un elemento con clase y también con estilo en línea. */
+function setHidden(el, hide) {
+    el.classList.toggle(HIDE, hide);
+    if (hide) {
+        el.style.setProperty('display', 'none', 'important');
+        el.dataset.tlHidden = '1';
+    } else if (el.dataset.tlHidden) {
+        el.style.removeProperty('display');
+        delete el.dataset.tlHidden;
+    }
+}
 // Cartas de la lista, chats recientes, grupos y miembros de grupo
 const SEL = '.character_select, .recentChat, .group_member, .group_select';
 
@@ -115,7 +127,12 @@ function avatarOf(el) {
             return chid; // algunas versiones guardan el avatar directamente
         }
     }
-    return el.dataset.avatar ?? el.dataset.id ?? null;
+    if (el.dataset.avatar) return el.dataset.avatar;
+    if (el.dataset.id) return el.dataset.id;
+    // Respaldo: el avatar va en la URL de la imagen (…&file=nombre.png)
+    const src = el.querySelector('img')?.getAttribute('src') ?? '';
+    const m = src.match(/[?&]file=([^&]+)/);
+    return m ? decodeURIComponent(m[1]) : null;
 }
 
 function groupHasBlocked(group, blocked) {
@@ -157,7 +174,7 @@ function isBlockedElement(el, blocked) {
 function applyHiding() {
     const blocked = blockedAvatars();
     document.querySelectorAll(SEL).forEach(el => {
-        el.classList.toggle(HIDE, isBlockedElement(el, blocked));
+        setHidden(el, isBlockedElement(el, blocked));
     });
 }
 
@@ -201,6 +218,63 @@ document.addEventListener('click', (e) => {
         if (type === 'contextmenu') e.preventDefault();
     }, true);
 });
+
+// Menú contextual de edición masiva (mantener presionado): bloquea "Duplicate" y "Tag"
+// si alguna de las cartas seleccionadas está bloqueada.
+function selectedCharacterElements() {
+    return [...document.querySelectorAll('#rm_print_characters_block .character_select')]
+        .filter(el => el.classList.contains('character_selected')
+            || el.querySelector('.bulk_select_checkbox:checked'));
+}
+
+document.addEventListener('click', (e) => {
+    const item = e.target.closest?.('#character_context_menu_duplicate, #character_context_menu_tag');
+    if (!item) return;
+    const blocked = blockedAvatars();
+    if (!blocked.size) return;
+    if (selectedCharacterElements().some(el => isBlockedElement(el, blocked))) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        document.getElementById('character_context_menu')?.classList.add('hidden');
+        toastr.warning('Hay personajes bloqueados en la selección.', 'Tag Lock');
+    }
+}, true);
+
+// ---------- Diagnóstico ----------
+
+async function showDiagnostics() {
+    const { characters, callGenericPopup, POPUP_TYPE } = ctx();
+    const locks = getSettings().locks;
+    const blocked = blockedAvatars();
+    const attrs = (el) => [...el.attributes].map(a => a.name).join(', ');
+    const L = [];
+
+    L.push(`tags: ${tags.length} | entradas tag_map: ${Object.keys(tag_map).length} | personajes: ${characters.length}`);
+    L.push(`bloqueos activos: ${Object.keys(locks).length} | personajes bloqueados: ${blocked.size}`);
+    for (const id of Object.keys(locks)) {
+        const lock = getLock(id);
+        L.push(`- tag "${tagById(id)?.name ?? id}": foto=${lock.avatars?.length ?? 0} | hoy en tag_map=${avatarsWithTag(id).length}`);
+    }
+
+    const cards = [...document.querySelectorAll('.character_select')];
+    L.push(`tarjetas .character_select: ${cards.length} | ocultas: ${cards.filter(c => c.classList.contains(HIDE)).length}`);
+    if (cards[0]) L.push(`primera tarjeta: attrs=[${attrs(cards[0])}] avatarOf=${avatarOf(cards[0])}`);
+
+    const first = [...blocked][0];
+    if (first) {
+        const idx = characters.findIndex(c => c.avatar === first);
+        L.push(`ejemplo bloqueado: ${first} (índice ${idx})`);
+        const el = document.querySelector(`.character_select[data-chid="${idx}"], .character_select[chid="${idx}"]`);
+        L.push(el
+            ? `su elemento: class="${el.className}" attrs=[${attrs(el)}] avatarOf=${avatarOf(el)} oculto=${el.classList.contains(HIDE)} display=${getComputedStyle(el).display}`
+            : 'su elemento: NO encontrado en el DOM');
+    }
+    L.push(`#rm_print_characters_block: ${!!document.getElementById('rm_print_characters_block')} | #character_context_menu: ${!!document.getElementById('character_context_menu')}`);
+
+    const box = $('<div><h3>Diagnóstico Tag Lock</h3><textarea class="text_pole" rows="12" readonly style="width:100%"></textarea></div>');
+    box.find('textarea').val(L.join('\n'));
+    await callGenericPopup(box, POPUP_TYPE.TEXT);
+}
 
 // ---------- Panel de ajustes ----------
 
@@ -258,6 +332,8 @@ function renderPanel() {
         <small>Para desbloquear antes de tiempo vas a necesitar esta contraseña. Si la olvidás, solo queda esperar a que venza.</small>
         <hr>
         <div id="tag_lock_list">${items}</div>
+        <hr>
+        <div id="tag_lock_diag" class="menu_button">Diagnóstico</div>
     `);
 }
 
@@ -346,6 +422,7 @@ function setupPanel() {
     });
 
     $(document).on('click', '.tag-lock-settings .inline-drawer-toggle', renderPanel);
+    $(document).on('click', '#tag_lock_diag', showDiagnostics);
 
     renderPanel();
 }
@@ -375,7 +452,7 @@ jQuery(() => {
                 els.push(...node.querySelectorAll(SEL));
                 if (!els.length) continue;
                 blocked ??= blockedAvatars();
-                els.forEach(el => el.classList.toggle(HIDE, isBlockedElement(el, blocked)));
+                els.forEach(el => setHidden(el, isBlockedElement(el, blocked)));
             }
         }
     }).observe(document.body, { childList: true, subtree: true });
